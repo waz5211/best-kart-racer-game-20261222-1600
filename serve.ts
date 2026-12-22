@@ -1,25 +1,77 @@
-// Tiny static server for playing the game locally: `node serve.ts`,
-// then open http://localhost:8080 in a desktop browser.
+// A pocket static server for local play.
+//
+//   node serve.ts [port]
+//
+// then open the printed address in a desktop browser. It serves only
+// the game/ directory beside this file, refuses anything that tries
+// to climb out of it, and sends no-cache headers so edits to the game
+// show up on a plain refresh while developing. Query switches such as
+// ?demo=1 and ?shot=race pass straight through to the page.
 
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
-import { join, extname, normalize } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = join(fileURLToPath(new URL('.', import.meta.url)), 'game');
-const types: Record<string, string> = {
-  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css',
-  '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg',
+const here = fileURLToPath(new URL('.', import.meta.url));
+const root = resolve(join(here, 'game'));
+const port = Number(process.argv[2] ?? process.env.PORT ?? 8080);
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
 };
 
-createServer((req, res) => {
-  const urlPath = decodeURIComponent((req.url ?? '/').split('?')[0]);
-  const rel = normalize(urlPath === '/' ? 'index.html' : urlPath.slice(1));
-  const file = join(root, rel);
-  if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {
-    res.writeHead(404).end('not found');
+function send(res: import('node:http').ServerResponse, status: number,
+              body: string | Buffer, type = 'text/plain; charset=utf-8'): void {
+  res.writeHead(status, {
+    'content-type': type,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(body);
+}
+
+const server = createServer((req, res) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    send(res, 405, 'method not allowed');
     return;
   }
-  res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' });
-  res.end(readFileSync(file));
-}).listen(8080, () => console.log('Prism Coast Grand Prix at http://localhost:8080'));
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname);
+  } catch {
+    send(res, 400, 'bad request');
+    return;
+  }
+  const relative = normalize(pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, ''));
+  const file = resolve(join(root, relative));
+  // Anything resolving outside game/ is refused, however it is spelled.
+  if (file !== root && !file.startsWith(root + sep)) {
+    send(res, 403, 'forbidden');
+    return;
+  }
+  if (!existsSync(file) || !statSync(file).isFile()) {
+    send(res, 404, 'not found: ' + pathname);
+    return;
+  }
+  const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream';
+  if (req.method === 'HEAD') {
+    send(res, 200, '', type);
+    return;
+  }
+  send(res, 200, readFileSync(file), type);
+});
+
+server.listen(port, () => {
+  console.log(`Prism Coast Grand Prix at http://localhost:${port}`);
+  console.log('Add ?demo=1 to watch the autopilot race. Ctrl+C stops the server.');
+});
