@@ -1,55 +1,69 @@
-// Prism Coast Grand Prix — hand-in program.
+// Prism Coast Grand Prix — submission handoff entrypoint.
 //
-// Running `node main.ts` assembles the entry exactly as the grader
-// expects to find it: a game/ directory holding the playable static
-// site, a screenshots/ directory with the cover renders, and a
-// dossier.json describing both. The destination is /output inside the
-// grading sandbox, or MAKEFUN_OUTPUT_DIR when set (handy for checking
-// the bundle locally without touching the real output path).
-//
-// Only the Node standard library is used, plus the vendored
-// make.fun game library for the dossier itself — the scorer reruns
-// that same library over whatever we hand in and requires the bytes
-// to match, so the caps below mirror the kit's gate values exactly.
+// The grader runs this file once with Node. Its whole job is to stage a
+// clean copy of the playable game plus its screenshots into the output
+// directory, then drop a dossier describing that payload alongside them.
+// Everything it needs already sits next to this file in the repository,
+// so there is no build step and no network access involved.
 
-import { cpSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-game.ts';
+import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildDossier } from "./vendor/makefun-game.ts";
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const destination = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+// Folder this entrypoint lives in; the game and screenshots are its siblings.
+const repoRoot = dirname(fileURLToPath(import.meta.url));
 
-// Start from a clean slate so stale files from an earlier hand-in can
-// never sneak into the bundle. Only the three things we own inside
-// the destination are cleared — the destination itself may be a
-// mounted directory in the grading sandbox, so it stays put.
-mkdirSync(destination, { recursive: true });
-for (const owned of ['game', 'screenshots', 'dossier.json']) {
-  rmSync(join(destination, owned), { recursive: true, force: true });
-}
+// The platform tells us where to stage files; /output is the fallback
+// used when the variable is absent (for example in a bare container run).
+const stagingDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
 
-function copyTree(name: string, required: boolean): void {
-  const source = join(here, name);
-  if (!existsSync(source) || !statSync(source).isDirectory()) {
-    if (required) throw new Error(`missing ${name}/ beside main.ts`);
-    mkdirSync(join(destination, name), { recursive: true });
-    return;
-  }
-  cpSync(source, join(destination, name), { recursive: true });
-}
-
-copyTree('game', true);
-copyTree('screenshots', false);
-
-const dossier = buildDossier(destination, {
+// Size ceilings the dossier builder enforces while it inventories the
+// payload: text budget, screenshot count/weight, and overall game caps.
+const payloadCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
   game_max_bytes: 50331648,
-  game_path_max_bytes: 1000,
-});
-writeFileSync(join(destination, 'dossier.json'), dossier);
+};
 
-console.log(`Prism Coast Grand Prix handed in to ${destination}`);
-console.log(`dossier.json: ${dossier.length} bytes`);
+// Names this entrypoint owns inside the staging directory. Only these
+// are ever removed, so unrelated files placed there by other tooling
+// survive a re-run untouched.
+const ownedEntries = ["game", "screenshots", "dossier.json"];
+
+function requireSource(name: string): string {
+  const sourcePath = join(repoRoot, name);
+  if (!existsSync(sourcePath)) {
+    throw new Error(`expected ${name}/ beside main.ts, but it is missing`);
+  }
+  return sourcePath;
+}
+
+function stagePayload(): void {
+  mkdirSync(stagingDir, { recursive: true });
+
+  // Start from a clean slate for our own entries so stale files from a
+  // previous run can never leak into the graded payload.
+  for (const entry of ownedEntries) {
+    rmSync(join(stagingDir, entry), { recursive: true, force: true });
+  }
+
+  // Copy the playable game and its screenshots verbatim.
+  for (const folder of ["game", "screenshots"]) {
+    cpSync(requireSource(folder), join(stagingDir, folder), {
+      recursive: true,
+    });
+    console.log(`staged ${folder}/ -> ${join(stagingDir, folder)}`);
+  }
+
+  // The dossier builder reads game/ and screenshots/ from the repo root
+  // itself and hands back the finished JSON as raw bytes.
+  const dossierBytes = buildDossier(repoRoot, payloadCaps);
+  const dossierPath = join(stagingDir, "dossier.json");
+  writeFileSync(dossierPath, dossierBytes);
+  console.log(`wrote dossier (${dossierBytes.byteLength} bytes) -> ${dossierPath}`);
+}
+
+stagePayload();
+console.log("handoff complete");
